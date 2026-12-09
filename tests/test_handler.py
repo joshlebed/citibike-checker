@@ -1,11 +1,8 @@
 import json
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 from unittest.mock import patch
 
-
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+from lambda_app.handler import citibike_check, citibike_check_english
 
 
 @dataclass
@@ -148,8 +145,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         # 43rd has 10 docks (> threshold), so nothing after it is mentioned
@@ -162,8 +157,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         # 43rd empty -> skipped. grand central group: first member empty, so it
@@ -180,8 +173,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         assert resp["body"] == "No docks available"
@@ -193,8 +184,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         # 43rd has 5 ebikes (>= threshold), so we stop there
@@ -210,8 +199,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         assert "ebikes" in resp["body"]
@@ -219,8 +206,6 @@ class TestCitibikeCheckEnglish:
     def test_missing_profile_400(self):
         """No profile in body returns 400."""
         event = make_event()
-        from lambda_app.handler import citibike_check_english
-
         resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 400
         assert "profile" in resp["body"].lower()
@@ -228,8 +213,6 @@ class TestCitibikeCheckEnglish:
     def test_empty_profile_400(self):
         """Empty profile array returns 400."""
         event = make_event(profile=[])
-        from lambda_app.handler import citibike_check_english
-
         resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 400
 
@@ -240,8 +223,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         assert "0 ebikes" not in resp["body"]
@@ -253,8 +234,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         # Primary: 43rd=1, gc-south=1 (gc-north skipped, 0 ebikes)
@@ -272,8 +251,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         assert "ebikes" not in resp["body"]
@@ -287,8 +264,6 @@ class TestCitibikeCheckEnglish:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check_english
-
             resp = citibike_check_english(event, None)
         assert resp["statusCode"] == 200
         assert resp["body"] == "No bikes available"
@@ -302,8 +277,6 @@ class TestCitibikeCheck:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check
-
             resp = citibike_check(event, None)
         assert resp["statusCode"] == 200
         data = json.loads(resp["body"])
@@ -321,8 +294,6 @@ class TestCitibikeCheck:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check
-
             resp = citibike_check(event, None)
         data = json.loads(resp["body"])
         assert data["stations"] == [
@@ -338,8 +309,6 @@ class TestCitibikeCheck:
         with patch(
             "lambda_app.handler.compute_parking_summary", return_value=mock
         ):
-            from lambda_app.handler import citibike_check
-
             resp = citibike_check(event, None)
         assert resp["statusCode"] == 200
         data = json.loads(resp["body"])
@@ -348,7 +317,5 @@ class TestCitibikeCheck:
     def test_missing_profile_400(self):
         """No profile in body returns 400."""
         event = make_event()
-        from lambda_app.handler import citibike_check
-
         resp = citibike_check(event, None)
         assert resp["statusCode"] == 400

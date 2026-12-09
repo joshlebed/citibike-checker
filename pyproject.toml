@@ -16,3 +16,7 @@ packages = ["src/citibike_parking"]
 
 [dependency-groups]
 dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+# lambda_app is deployed by SAM from src/, not installed as a package
+pythonpath = ["src"]
