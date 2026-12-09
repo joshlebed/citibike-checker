@@ -10,7 +10,8 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
-# Threshold: if primary availability is at or below this, also show backups
+# Enough to stop looking: the dock walk ends at an entry with more than this many docks,
+# the bike walk once it has found at least this many e-bikes.
 LOW_AVAILABILITY_THRESHOLD = 3
 
 # Defensive limits on incoming profile size to bound CPU/memory and protect
@@ -39,10 +40,6 @@ class StationData:
     ebikes: int
     classic: int
 
-    @property
-    def bikes(self) -> int:
-        return self.ebikes + self.classic
-
 
 @dataclass
 class EntryResult:
@@ -66,10 +63,6 @@ class EntryResult:
         return sum(s.classic for s in self.stations)
 
     @property
-    def total_bikes(self) -> int:
-        return self.total_ebikes + self.total_classic
-
-    @property
     def first_has_docks(self) -> bool:
         return self.stations[0].docks > 0 if self.stations else False
 
@@ -84,6 +77,17 @@ class DockLine:
 
     name: str
     docks: int
+    is_primary: bool
+    collapsed: bool = False
+
+
+@dataclass
+class BikeLine:
+    """One clause of bike output: a whole entry, or one member of a group."""
+
+    name: str
+    ebikes: int
+    classic: int
     is_primary: bool
     collapsed: bool = False
 
@@ -202,54 +206,24 @@ def _process_profile(
     """
     results = []
 
+    def stations_of(members: list) -> list[StationData]:
+        # The fetch fails on an unknown id, so the only ids without data are blank or padded ones: leave those out.
+        found = [(m, station_data.get(m["id"])) for m in members]
+        return [
+            StationData(id=m["id"], name=m["name"], docks=d.docks, ebikes=d.ebikes, classic=d.classic)
+            for m, d in found
+            if d
+        ]
+
     for entry in profile:
-        is_primary = entry.get("primary", False)
-
-        if "id" in entry:
-            # Single station
-            data = station_data.get(entry["id"])
-            if data:
-                results.append(
-                    EntryResult(
-                        name=entry["name"],
-                        is_primary=is_primary,
-                        is_group=False,
-                        stations=[
-                            StationData(
-                                id=entry["id"],
-                                name=entry["name"],
-                                docks=data.docks,
-                                ebikes=data.ebikes,
-                                classic=data.classic,
-                            )
-                        ],
-                    )
+        is_group = "id" not in entry
+        stations = stations_of(entry.get("stations") or [] if is_group else [entry])
+        if stations:
+            results.append(
+                EntryResult(
+                    name=entry["name"], is_primary=entry.get("primary", False), is_group=is_group, stations=stations
                 )
-        elif "stations" in entry:
-            # Group of stations
-            group_stations = []
-            for station in entry["stations"]:
-                data = station_data.get(station["id"])
-                if data:
-                    group_stations.append(
-                        StationData(
-                            id=station["id"],
-                            name=station["name"],
-                            docks=data.docks,
-                            ebikes=data.ebikes,
-                            classic=data.classic,
-                        )
-                    )
-
-            if group_stations:
-                results.append(
-                    EntryResult(
-                        name=entry["name"],
-                        is_primary=is_primary,
-                        is_group=True,
-                        stations=group_stations,
-                    )
-                )
+            )
 
     return results
 
@@ -311,58 +285,67 @@ def _format_docks_english(entries: list[EntryResult]) -> str:
     return ", ".join(f"{line.docks} docks at {line.name}" for line in lines)
 
 
-def _format_bikes_english(entries: list[EntryResult]) -> str:
+def _select_bike_lines(entries: list[EntryResult]) -> tuple[list[BikeLine], int]:
     """
-    Format bike availability as English sentence.
+    Pick which entries to report e-bikes for, in speaking order, and how many e-bikes that found.
 
-    Logic:
-    - Walk entries in order (primary first, then backup)
-    - Skip stations with 0 ebikes
-    - Early stop once accumulated ebikes >= LOW_AVAILABILITY_THRESHOLD
-    - Fall back to classic bikes only if not enough ebikes found
-    - For groups: collapse if first station has ebikes, expand if first is empty
-      (skipping 0-ebike members in expanded view)
+    - Primary entries first, then backups
+    - Skip entries with no e-bikes
+    - Stop once the e-bikes found so far reach LOW_AVAILABILITY_THRESHOLD
+    - For groups: collapse to the total if the first station has e-bikes, expand
+      if the first is empty (skipping 0-e-bike members in expanded view)
+
+    Shared by the English and JSON formatters so the two stay in sync.
     """
-    primary_entries = [e for e in entries if e.is_primary]
-    backup_entries = [e for e in entries if not e.is_primary]
-    all_entries = primary_entries + backup_entries
+    ordered = [e for e in entries if e.is_primary] + [e for e in entries if not e.is_primary]
 
-    parts = []
-    accumulated_ebikes = 0
-
-    for entry in all_entries:
-        if accumulated_ebikes >= LOW_AVAILABILITY_THRESHOLD:
+    lines: list[BikeLine] = []
+    found = 0
+    for entry in ordered:
+        if found >= LOW_AVAILABILITY_THRESHOLD:
             break
-
-        if not entry.is_group:
+        if not entry.is_group or entry.first_has_ebikes:
             if entry.total_ebikes > 0:
-                parts.append(f"{entry.total_ebikes} ebikes at {entry.name}")
-                accumulated_ebikes += entry.total_ebikes
+                lines.append(
+                    BikeLine(
+                        name=entry.name,
+                        ebikes=entry.total_ebikes,
+                        classic=entry.total_classic,
+                        is_primary=entry.is_primary,
+                        collapsed=entry.is_group,
+                    )
+                )
+                found += entry.total_ebikes
         else:
-            if entry.first_has_ebikes:
-                parts.append(f"{entry.total_ebikes} ebikes at {entry.name}")
-                accumulated_ebikes += entry.total_ebikes
-            else:
-                for station in entry.stations:
-                    if accumulated_ebikes >= LOW_AVAILABILITY_THRESHOLD:
-                        break
-                    if station.ebikes > 0:
-                        parts.append(
-                            f"{station.ebikes} ebikes at {entry.name} {station.name}"
+            for station in entry.stations:
+                if found >= LOW_AVAILABILITY_THRESHOLD:
+                    break
+                if station.ebikes > 0:
+                    lines.append(
+                        BikeLine(
+                            name=f"{entry.name} {station.name}",
+                            ebikes=station.ebikes,
+                            classic=station.classic,
+                            is_primary=entry.is_primary,
                         )
-                        accumulated_ebikes += station.ebikes
+                    )
+                    found += station.ebikes
 
-    # Fall back to classic if not enough ebikes found anywhere
-    if accumulated_ebikes < LOW_AVAILABILITY_THRESHOLD:
-        classic_parts = []
-        for entry in all_entries:
-            if entry.total_classic > 0:
-                classic_parts.append(f"{entry.total_classic} classic at {entry.name}")
-        if classic_parts:
-            if parts:
-                parts.append("also " + ", ".join(classic_parts))
-            else:
-                parts.extend(classic_parts)
+    return lines, found
+
+
+def _format_bikes_english(entries: list[EntryResult]) -> str:
+    """Format bike availability as an English sentence; classic bikes only when e-bikes are short."""
+    lines, found = _select_bike_lines(entries)
+    parts = [f"{line.ebikes} ebikes at {line.name}" for line in lines]
+
+    if found < LOW_AVAILABILITY_THRESHOLD:
+        ordered = [e for e in entries if e.is_primary] + [e for e in entries if not e.is_primary]
+        classic_parts = [f"{e.total_classic} classic at {e.name}" for e in ordered if e.total_classic > 0]
+        if classic_parts and parts:
+            parts.append("also " + ", ".join(classic_parts))
+        else:
+            parts.extend(classic_parts)
 
     if not parts:
         return "No bikes available"
@@ -391,154 +374,68 @@ def _format_docks_json(entries: list[EntryResult]) -> dict:
 
 def _format_bikes_json(entries: list[EntryResult]) -> dict:
     """Format bike availability as JSON."""
-    primary_entries = [e for e in entries if e.is_primary]
-    backup_entries = [e for e in entries if not e.is_primary]
-    all_entries = primary_entries + backup_entries
+    lines, found = _select_bike_lines(entries)
 
     stations = []
-    accumulated_ebikes = 0
-
-    for entry in all_entries:
-        if accumulated_ebikes >= LOW_AVAILABILITY_THRESHOLD:
-            break
-
-        if not entry.is_group:
-            if entry.total_ebikes > 0:
-                stations.append(
-                    {
-                        "name": entry.name,
-                        "ebikes": entry.total_ebikes,
-                        "classic": entry.total_classic,
-                        "primary": entry.is_primary,
-                    }
-                )
-                accumulated_ebikes += entry.total_ebikes
-        else:
-            if entry.first_has_ebikes:
-                stations.append(
-                    {
-                        "name": entry.name,
-                        "ebikes": entry.total_ebikes,
-                        "classic": entry.total_classic,
-                        "primary": entry.is_primary,
-                        "collapsed": True,
-                    }
-                )
-                accumulated_ebikes += entry.total_ebikes
-            else:
-                for station in entry.stations:
-                    if accumulated_ebikes >= LOW_AVAILABILITY_THRESHOLD:
-                        break
-                    if station.ebikes > 0:
-                        stations.append(
-                            {
-                                "name": f"{entry.name} {station.name}",
-                                "ebikes": station.ebikes,
-                                "classic": station.classic,
-                                "primary": entry.is_primary,
-                            }
-                        )
-                        accumulated_ebikes += station.ebikes
-
-    showing_backups = any(not s.get("primary", True) for s in stations)
-    showing_classic = accumulated_ebikes < LOW_AVAILABILITY_THRESHOLD
+    for line in lines:
+        station = {"name": line.name, "ebikes": line.ebikes, "classic": line.classic, "primary": line.is_primary}
+        if line.collapsed:
+            station["collapsed"] = True
+        stations.append(station)
 
     return {
         "type": "bikes",
-        "total_primary_ebikes": sum(e.total_ebikes for e in primary_entries),
-        "showing_backups": showing_backups,
-        "showing_classic": showing_classic,
+        "total_primary_ebikes": sum(e.total_ebikes for e in entries if e.is_primary),
+        "showing_backups": any(not s["primary"] for s in stations),
+        "showing_classic": found < LOW_AVAILABILITY_THRESHOLD,
         "stations": stations,
+    }
+
+
+def _respond(event, as_json: bool):
+    """The request, answered as JSON or as one English sentence."""
+    content_type = "application/json" if as_json else "text/plain"
+    body = _get_body(event)
+    profile = body.get("profile")
+
+    if not profile or not isinstance(profile, list):
+        return _bad_request("profile is required and must be an array", content_type)
+
+    size_err = _validate_profile_size(profile)
+    if size_err:
+        return _bad_request(size_err, content_type)
+
+    docks = _resolve_type(body) == "docks"
+
+    try:
+        entries = _process_profile(profile, _fetch_station_data(profile))
+        if as_json:
+            answer = json.dumps(_format_docks_json(entries) if docks else _format_bikes_json(entries))
+        else:
+            answer = _format_docks_english(entries) if docks else _format_bikes_english(entries)
+        logger.info(f"Response: {answer}")
+    except Exception as e:
+        logger.error(f"Error processing request: {e}", exc_info=True)
+        return {
+            "statusCode": 500,
+            "headers": {"content-type": content_type, **CORS_HEADERS},
+            "body": json.dumps({"error": "internal error"}) if as_json else "Error: internal error",
+        }
+
+    return {
+        "statusCode": 200,
+        "headers": {"content-type": f"{content_type}; charset=utf-8", "cache-control": "no-store", **CORS_HEADERS},
+        "body": answer,
     }
 
 
 def citibike_check(event, context):
     """Returns JSON with station counts."""
     logger.info("citibike_check called")
-
-    body = _get_body(event)
-    profile = body.get("profile")
-
-    if not profile or not isinstance(profile, list):
-        return _bad_request("profile is required and must be an array", "application/json")
-
-    size_err = _validate_profile_size(profile)
-    if size_err:
-        return _bad_request(size_err, "application/json")
-
-    count_type = _resolve_type(body)
-
-    try:
-        station_data = _fetch_station_data(profile)
-        entries = _process_profile(profile, station_data)
-
-        if count_type == "docks":
-            data = _format_docks_json(entries)
-        else:
-            data = _format_bikes_json(entries)
-
-        logger.info(f"Response: {json.dumps(data)}")
-
-    except Exception as e:
-        logger.error(f"Error processing request: {e}", exc_info=True)
-        return {
-            "statusCode": 500,
-            "headers": {"content-type": "application/json", **CORS_HEADERS},
-            "body": json.dumps({"error": "internal error"}),
-        }
-
-    return {
-        "statusCode": 200,
-        "headers": {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-            **CORS_HEADERS,
-        },
-        "body": json.dumps(data),
-    }
+    return _respond(event, as_json=True)
 
 
 def citibike_check_english(event, context):
     """Returns English sentence describing station counts."""
     logger.info("citibike_check_english called")
-
-    body = _get_body(event)
-    profile = body.get("profile")
-
-    if not profile or not isinstance(profile, list):
-        return _bad_request("profile is required and must be an array", "text/plain")
-
-    size_err = _validate_profile_size(profile)
-    if size_err:
-        return _bad_request(size_err, "text/plain")
-
-    count_type = _resolve_type(body)
-
-    try:
-        station_data = _fetch_station_data(profile)
-        entries = _process_profile(profile, station_data)
-
-        if count_type == "docks":
-            message = _format_docks_english(entries)
-        else:
-            message = _format_bikes_english(entries)
-
-        logger.info(f"Response: {message}")
-
-    except Exception as e:
-        logger.error(f"Error processing request: {e}", exc_info=True)
-        return {
-            "statusCode": 500,
-            "headers": {"content-type": "text/plain", **CORS_HEADERS},
-            "body": "Error: internal error",
-        }
-
-    return {
-        "statusCode": 200,
-        "headers": {
-            "content-type": "text/plain; charset=utf-8",
-            "cache-control": "no-store",
-            **CORS_HEADERS,
-        },
-        "body": message,
-    }
+    return _respond(event, as_json=False)

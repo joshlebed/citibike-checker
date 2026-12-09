@@ -7,9 +7,6 @@ dependencies = [
   "requests>=2.32.0",
 ]
 
-[project.scripts]
-citibike-parking = "citibike_parking.cli:main"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

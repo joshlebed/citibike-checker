@@ -233,12 +233,8 @@ The remaining tail risk is a sustained billing-amplification attack running up A
 ```bash
 uv sync
 
-# Run tests
-uv run pytest tests/ -v
-uv run scripts/test_mock.py -v
-
-# Test locally against real data (requires josh-profiles.json or similar)
-uv run scripts/test_local.py --profile work --type docks
+# Run tests (and homelab's lint when that repo is a sibling)
+make check
 
 # Refresh station data
 ./scripts/refresh_stations.sh

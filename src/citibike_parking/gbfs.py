@@ -140,8 +140,7 @@ def compute_parking_summary(
         )
 
     if missing:
-        # Hard fail locally so you catch typos early.
-        # In Lambda you might choose to "soft fail" and return partial results.
+        # A typo in a profile is an error, not a silently shorter answer.
         raise GbfsError(f"Station IDs not found in station_status feed: {missing}")
 
     available_spots = sum(r.docks_available for r in results)
@@ -154,24 +153,3 @@ def compute_parking_summary(
         as_of=as_of,
         ttl_seconds=ttl if isinstance(ttl, int) else None,
     )
-
-
-def summary_as_dict(summary: ParkingSummary) -> Dict[str, Any]:
-    return {
-        "available_spots": summary.available_spots,
-        "station_ids": summary.station_ids,
-        "stations": [
-            {
-                "station_id": s.station_id,
-                "name": s.name,
-                "docks_available": s.docks_available,
-                "bikes_available": s.bikes_available,
-                "is_installed": s.is_installed,
-                "is_renting": s.is_renting,
-                "is_returning": s.is_returning,
-            }
-            for s in summary.stations
-        ],
-        "as_of": summary.as_of,
-        "ttl_seconds": summary.ttl_seconds,
-    }
